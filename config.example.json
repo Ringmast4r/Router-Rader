@@ -1,0 +1,15 @@
+{
+    "router": {
+        "ip": "10.0.0.1",
+        "username": "admin",
+        "password": "YOUR_ROUTER_PASSWORD"
+    },
+    "server": {
+        "port": 2600,
+        "host": "0.0.0.0"
+    },
+    "features": {
+        "highlight_device_ip": "",
+        "highlight_device_name": ""
+    }
+}
