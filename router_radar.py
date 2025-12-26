@@ -58,6 +58,35 @@ ROUTER_PASS = config.get('router', {}).get('password', '')
 SERVER_PORT = config.get('server', {}).get('port', 2600)
 SERVER_HOST = config.get('server', {}).get('host', '0.0.0.0')
 
+# OUI Database for MAC vendor lookup
+OUI_DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'oui_database.txt')
+oui_database = {}
+
+def load_oui_database():
+    """Load OUI database for MAC vendor lookup."""
+    global oui_database
+    try:
+        if os.path.exists(OUI_DB_PATH):
+            with open(OUI_DB_PATH, 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith('#'):
+                        parts = line.split('\t', 1)
+                        if len(parts) == 2:
+                            oui_database[parts[0].upper()] = parts[1]
+            print(f"  OUI Database: {len(oui_database)} vendors loaded")
+    except Exception as e:
+        print(f"  OUI Database: Not loaded ({e})")
+
+def lookup_vendor(mac_address):
+    """Look up vendor from MAC address."""
+    if not mac_address or mac_address == 'Unknown':
+        return 'Unknown'
+    mac_clean = mac_address.upper().replace(':', '').replace('-', '')[:6]
+    return oui_database.get(mac_clean, 'Unknown')
+
+load_oui_database()
+
 # Feature settings - optional device to highlight
 HIGHLIGHT_IP = config.get('features', {}).get('highlight_device_ip', '')
 HIGHLIGHT_NAME = config.get('features', {}).get('highlight_device_name', '')
@@ -367,6 +396,15 @@ def get_hostname():
     except:
         return "Unknown"
 
+def get_public_ip():
+    """Get public IP from external service."""
+    try:
+        req = urllib.request.Request('https://api.ipify.org', headers={'User-Agent': 'Mozilla/5.0'})
+        response = urllib.request.urlopen(req, timeout=5)
+        return response.read().decode('utf-8').strip()
+    except:
+        return None
+
 def generate_html():
     global router_devices, connection_status
 
@@ -382,6 +420,11 @@ def generate_html():
     wifi_info = get_wifi_info()
     local_ip = get_local_ip()
     hostname = get_hostname()
+
+    # Get public IP - try router first, fallback to external service
+    public_ip = connection_status.get('wan_ipv4')
+    if not public_ip or public_ip == 'Fetching...':
+        public_ip = get_public_ip() or 'Unavailable'
 
     scan_time = last_scan_time.strftime('%Y-%m-%d %H:%M:%S') if last_scan_time else 'Never'
     router_time = last_router_fetch.strftime('%H:%M:%S') if last_router_fetch else 'N/A'
@@ -455,10 +498,12 @@ def generate_html():
             except:
                 pass
 
+        vendor = lookup_vendor(d.get('mac', ''))
         online_rows += f'''<tr class="{row_class}">
             <td><strong>{d.get('name', 'Unknown')}</strong></td>
             <td><a href="http://{d['ip']}" target="_blank">{d['ip']}</a></td>
             <td>{d.get('mac', 'Unknown')}</td>
+            <td class="vendor-cell">{vendor}</td>
             <td>{d.get('connection', 'WiFi')}</td>
             <td class="{signal_class}">{signal}</td>
             <td><span class="status {status_class}">{status_text}</span></td>
@@ -467,10 +512,12 @@ def generate_html():
     # Build offline rows
     offline_rows = ""
     for d in offline_devices:
+        vendor = lookup_vendor(d.get('mac', ''))
         offline_rows += f'''<tr>
             <td><strong>{d.get('name', 'Unknown')}</strong></td>
             <td><a href="http://{d['ip']}" target="_blank">{d['ip']}</a></td>
             <td>{d.get('mac', 'Unknown')}</td>
+            <td class="vendor-cell">{vendor}</td>
             <td><span class="status status-offline">Offline</span></td>
         </tr>'''
 
@@ -580,6 +627,7 @@ def generate_html():
         .rssi-strong {{ color: #00AA00; font-weight: bold; }}
         .rssi-medium {{ color: #AAAA00; }}
         .rssi-weak {{ color: #AA0000; }}
+        .vendor-cell {{ font-size: 11px; color: var(--text-secondary); max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
         footer {{ border-top: 2px solid var(--border-primary); padding-top: 20px; margin-top: 40px; text-align: center; font-size: 11px; color: var(--text-muted); }}
         .grid-2 {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }}
     </style>
@@ -607,7 +655,7 @@ def generate_html():
         <p><span class="prefix">&gt;</span> Gateway: <strong><a href="http://{ROUTER_IP}" target="_blank">{ROUTER_IP}</a></strong></p>
         <p><span class="prefix">&gt;</span> Your PC: <strong>{local_ip} ({hostname})</strong></p>
         <p><span class="prefix">&gt;</span> Network: <strong>{'.'.join(ROUTER_IP.split('.')[:3])}.0/24</strong></p>
-        <p><span class="prefix">&gt;</span> WAN IP (Public): <strong>{connection_status.get('wan_ipv4', 'Fetching...')}</strong></p>
+        <p><span class="prefix">&gt;</span> WAN IP (Public): <strong>{public_ip}</strong></p>
         <p><span class="prefix">&gt;</span> Internet: <strong>{connection_status.get('internet_status', connection_status.get('wan_status', 'Active'))}</strong></p>
         <p><span class="prefix">&gt;</span> Clients Connected: <strong>{connection_status.get('clients', len(online_devices))}</strong></p>
         <p><span class="prefix">&gt;</span> Admin: <a href="http://{ROUTER_IP}" target="_blank">http://{ROUTER_IP}</a></p>
@@ -626,14 +674,14 @@ def generate_html():
 
     <h2>Online Devices ({len(online_devices)})</h2>
     <table>
-        <thead><tr><th>Host Name</th><th>IP Address</th><th>MAC Address</th><th>Connection</th><th>Signal</th><th>Status</th></tr></thead>
-        <tbody>{online_rows if online_rows else '<tr><td colspan="6">No devices detected...</td></tr>'}</tbody>
+        <thead><tr><th>Host Name</th><th>IP Address</th><th>MAC Address</th><th>Vendor</th><th>Connection</th><th>Signal</th><th>Status</th></tr></thead>
+        <tbody>{online_rows if online_rows else '<tr><td colspan="7">No devices detected...</td></tr>'}</tbody>
     </table>
 
     <h2>Offline Devices ({len(offline_devices)})</h2>
     <table>
-        <thead><tr><th>Host Name</th><th>IP Address</th><th>MAC Address</th><th>Status</th></tr></thead>
-        <tbody>{offline_rows if offline_rows else '<tr><td colspan="4">All devices online!</td></tr>'}</tbody>
+        <thead><tr><th>Host Name</th><th>IP Address</th><th>MAC Address</th><th>Vendor</th><th>Status</th></tr></thead>
+        <tbody>{offline_rows if offline_rows else '<tr><td colspan="5">All devices online!</td></tr>'}</tbody>
     </table>
 
     <h2>Network Details</h2>
